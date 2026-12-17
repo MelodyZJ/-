@@ -20,6 +20,7 @@ internal static class Program
         try
         {
             SetProcessDPIAware();
+            if(verify)Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using(var window=new GameWindow(verify?args[1]:null)) Application.Run(window);
@@ -46,6 +47,7 @@ internal sealed class GameWindow : Form
     bool mouseHeld, full, quit;
     static readonly Size GameResolution=new Size(1280,760);
     Rectangle restore;
+    FormBorderStyle restoreStyle;
     FormWindowState previousState;
     internal GameWindow(string preview)
     {
@@ -55,7 +57,7 @@ internal sealed class GameWindow : Form
         ClientSize=GameResolution;
         MinimumSize=new Size(820,550);
         StartPosition=FormStartPosition.CenterScreen;
-        KeyPreview=true; Cursor=Cursors.Cross;
+        KeyPreview=true; Cursor=Cursors.Default;
         SetStyle(ControlStyles.Opaque|ControlStyles.AllPaintingInWmPaint,true);
         try { Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch(ArgumentException){}
         game=new Expedition(keys,pressed,preview);
@@ -64,22 +66,24 @@ internal sealed class GameWindow : Form
             if(preview!=null)
             {
                 Rectangle initial=Bounds;
-                Rectangle area=Screen.FromControl(this).WorkingArea;
+                FormBorderStyle initialStyle=FormBorderStyle;
+                Rectangle area=full?Screen.FromControl(this).Bounds:Screen.FromControl(this).WorkingArea;
                 if(WindowState!=FormWindowState.Normal||ClientSize!=GameResolution||
                     Math.Abs(initial.Left+initial.Right-area.Left-area.Right)>1||
                     Math.Abs(initial.Top+initial.Bottom-area.Top-area.Bottom)>1)
                     throw new InvalidOperationException("Startup bounds "+initial+" client "+ClientSize+" work area "+area);
                 Fullscreen();
                 Fullscreen();
-                if(WindowState!=FormWindowState.Normal||Bounds!=initial||ClientSize!=GameResolution||FormBorderStyle!=FormBorderStyle.Sizable)
+                if(WindowState!=FormWindowState.Normal||Bounds!=initial||ClientSize!=GameResolution||FormBorderStyle!=initialStyle)
                     throw new InvalidOperationException("Fullscreen restoration");
             }
-            game.Initialize(Handle);
+            game.Initialize(Handle,ClientSize);
             timeBeginPeriod(1);
             Application.Idle+=OnIdle;
         };
-        FormClosed+=delegate{Application.Idle-=OnIdle;timeEndPeriod(1);game.Shutdown(Handle);};
-        Deactivate+=delegate{keys.Clear();pressed.Clear();mouseHeld=false;Capture=false;};
+        MouseLeave+=delegate{HidePointer(false);};
+        FormClosed+=delegate{HidePointer(false);Application.Idle-=OnIdle;timeEndPeriod(1);game.Shutdown(Handle);};
+        Deactivate+=delegate{HidePointer(false);keys.Clear();pressed.Clear();mouseHeld=false;Capture=false;};
         KeyDown+=(sender,e)=>{if(keys.Add(e.KeyCode))pressed.Add(e.KeyCode);e.SuppressKeyPress=true;};
         KeyUp+=(sender,e)=>keys.Remove(e.KeyCode);
         MouseDown+=(sender,e)=>{if(e.Button==MouseButtons.Left){mouseHeld=true;Capture=true;}};
@@ -98,6 +102,13 @@ internal sealed class GameWindow : Form
         public uint reserved;
     }
     [DllImport("user32.dll")] static extern bool PeekMessage(out MessageInfo msg,IntPtr hwnd,uint first,uint last,uint remove);
+    bool cursorHidden;
+    void HidePointer(bool hide)
+    {
+        if(hide==cursorHidden)return;
+        if(hide)Cursor.Hide();else Cursor.Show();
+        cursorHidden=hide;
+    }
     void OnIdle(object sender,EventArgs args)
     {
         MessageInfo message;
@@ -119,14 +130,17 @@ internal sealed class GameWindow : Form
                     firstFrame=false;
                     if(testPath!=null)
                     {
-                        Rectangle work=Screen.FromControl(this).WorkingArea;
+                        Rectangle work=full?Screen.FromControl(this).Bounds:Screen.FromControl(this).WorkingArea;
                         if(ClientSize!=GameResolution||Math.Abs(Bounds.Left+Bounds.Right-work.Left-work.Right)>1||
                             Math.Abs(Bounds.Top+Bounds.Bottom-work.Top-work.Bottom)>1)
                             throw new InvalidOperationException("First frame bounds "+Bounds+" client "+ClientSize+" work area "+work);
                     }
                 }
                 if(pressed.Contains(Keys.F11))Fullscreen();
-                quit=game.Frame(ClientSize,PointToClient(MousePosition),mouseHeld,Focused||ContainsFocus);
+                Point mouse=PointToClient(MousePosition);
+                bool active=Focused||ContainsFocus;
+                quit=game.Frame(ClientSize,mouse,mouseHeld,active);
+                HidePointer(active&&ClientRectangle.Contains(mouse)&&game.HideCursor);
                 pressed.Clear();
                 if(quit){Close();return;}
             }
@@ -148,6 +162,7 @@ internal sealed class GameWindow : Form
         {
             Rectangle screen=Screen.FromControl(this).Bounds;
             previousState=WindowState;
+            restoreStyle=FormBorderStyle;
             restore=previousState==FormWindowState.Maximized?RestoreBounds:Bounds;
             WindowState=FormWindowState.Normal;
             FormBorderStyle=FormBorderStyle.None;
@@ -155,7 +170,7 @@ internal sealed class GameWindow : Form
         }
         else
         {
-            FormBorderStyle=FormBorderStyle.Sizable;
+            FormBorderStyle=restoreStyle;
             Bounds=restore;
             WindowState=previousState;
         }
@@ -243,9 +258,10 @@ internal sealed partial class Expedition : G
     {keys=held;pressed=taps;preview=previewPath;}
     void Reset()
     {
+        StopGathering();
         player=camera=Town.Start;aim=new P(0,1);dashDirection=aim;
-        rollBuffered=false;
-        hp=5;shards=0;mana=100;ResetMagic();
+        rollBuffered=false;departing=false;flight=0;uploaded=false;
+        warden=null;gateCleared=false;repel=0;hp=5;shards=0;mana=100;ResetMagic();
         dash=dashCooldown=invuln=clock=gait=wind=extraction=elapsed=healthFlash=0;
         pause=won=dead=false;
         moving=sprinting=false;
@@ -257,8 +273,9 @@ internal sealed partial class Expedition : G
         ScatterStars();
         impacts.Clear();shake=0;
     }
-    internal void Initialize(IntPtr window)
+    internal void Initialize(IntPtr window,Size size)
     {
+        if(size.Height>0)viewWidth=HalfView*size.Width/size.Height;
         G.Open(window);
         town=new Town();map=town.Build();InitNav();Reset();
         music=new BackgroundMusic(preview==null?340:0);
@@ -280,14 +297,21 @@ internal sealed partial class Expedition : G
     static P FromScreen(P delta){return new P(C*delta.X-S*delta.Z,S*delta.X+C*delta.Z);}
     bool Tap(Keys key){return pressed.Contains(key);}
     float Key(Keys plus,Keys minus){return (keys.Contains(plus)?1:0)-(keys.Contains(minus)?1:0);}
+    internal bool HideCursor {get{return !pause&&!dead&&!won;}}
+    bool Aiming {get{return HideCursor&&!departing;}}
+    Size sceneSize;
+    Point lastMouse;
     internal bool Frame(Size size,Point mouse,bool mouseHeld,bool active)
     {
         if(size.Width<1||size.Height<1)return false;
+        viewWidth=HalfView*size.Width/size.Height;
         float time=(float)watch.Elapsed.TotalSeconds, dt=Math.Min(.046f,Math.Max(.001f,time-last));last=time;
         if(preview!=null)
         {
             if(benchFrames>0)return Benchmark(size,mouse);
             Verify();
+            mouse=new Point(size.Width/2+188,size.Height/2-94);
+            aim=(MouseWorld(size,mouse,.85f)-player).Unit;
             Draw(size,mouse,true);
             Screenshot(size.Width,size.Height,preview);
             camera=player=new P(0,-35);
@@ -296,6 +320,23 @@ internal sealed partial class Expedition : G
             camera=player=new P(0,-Town.Edge+6);
             Draw(size,mouse,true);
             Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-forest.png"));
+            Reset();enemies.Clear();shards=3;stardust.Clear();
+            camera=player=Town.Exit+new P(-3,4);
+            Draw(size,mouse,true);
+            Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-gate.png"));
+            // Simulate enemies that have walked behind and in front of the gate.
+            P behind=Town.Exit+FromScreen(new P(0,-2.6f));
+            P front=Town.Exit+FromScreen(new P(-1,1));
+            enemies.Add(new Enemy(behind.X,behind.Z,8,MonsterKind.Golem));
+            enemies.Add(new Enemy(front.X,front.Z));
+            Draw(size,mouse,true);
+            Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-layers.png"));
+            enemies.Clear();
+            player=Town.Exit;AwakenWarden();
+            for(int i=0;i<43;i++)Step(.04f,new P(),false,false,false,false);
+            Draw(size,mouse,true);
+            Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-boss.png"));
+            VerifyDepartureFrames(size,mouse);
             PrepareCombatPreview();
             HurtEnemy(new Enemy(37.8f,12.6f),3);
             HurtEnemy(new Enemy(34.3f,13.2f),3);
@@ -303,7 +344,7 @@ internal sealed partial class Expedition : G
             Draw(size,mouse,true);
             Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-combat.png"));
             if(glGetError()!=0)throw new InvalidOperationException("OpenGL draw error");
-            File.WriteAllText(preview+".log","PASS: centered window startup and F11 restore, "+size.Width+"x"+size.Height+", OpenGL scenes, movement, collision, stick mapping, roll distance, timed waves, coin drops and pickup, free attacks and mobility, casting pose, single-target fireball arc, area storm, three-second freeze, expanded map, scattered stars and coin chests, extraction.");
+            File.WriteAllText(preview+".log","PASS: centered window startup and F11 restore, "+size.Width+"x"+size.Height+", scene "+sceneSize.Width+"x"+sceneSize.Height+", OpenGL scenes, movement, collision, stick mapping, roll distance, offscreen waves, warden battle, stopped waves, interrupted charge, ascent and disappearance, coin drops and pickup, free attacks and mobility, casting pose, single-target fireball arc, area storm, three-second freeze, expanded map, scattered stars and coin chests, extraction.");
             benchFrames=1;return false;
         }
         
@@ -321,7 +362,8 @@ internal sealed partial class Expedition : G
         bool triggerPressed=leftTrigger&&!lastLeftTrigger;
         lastLeftTrigger=leftTrigger;
         if(stick.Length>0||look.Length>0||edge!=0||pad.RT>32||leftTrigger)usingPad=true;
-        if(pressed.Count>0||mouseHeld)usingPad=false;
+        if(pressed.Count>0||mouseHeld||(active&&mouse!=lastMouse))usingPad=false;
+        lastMouse=mouse;
         if(Tap(Keys.Escape)||(edge&0x10)!=0)
         {
             if(!won&&!dead)pause=!pause;
@@ -332,7 +374,8 @@ internal sealed partial class Expedition : G
         }
         if((won||dead||pause)&&(Tap(Keys.R)||(edge&0x8000)!=0))Reset();
         if((won||dead||pause)&&Tap(Keys.Q))return true;
-        if(active&&!pause&&!won&&!dead)
+        if(active&&!pause&&!won&&!dead&&departing)TickDeparture(dt);
+        else if(active&&!pause&&!won&&!dead)
         {
             P move=new P(Key(Keys.D,Keys.A),Key(Keys.S,Keys.W));
             if(move.Length>0)move=move.Unit;else move=stick;
@@ -354,7 +397,7 @@ internal sealed partial class Expedition : G
                 Tap(Keys.Space)||(edge&0x2000)!=0,mouseHeld||pad.RT>34,
                 Tap(Keys.E)||(edge&0x1000)!=0,skill,target);
         }
-        wind+=dt;
+        if(!departing||active&&!pause&&!won)wind+=dt;
         Draw(size,mouse,time>=nextHud);
         if(time>=nextHud)nextHud=time+.049f;
         SwapBuffers(Dc);
@@ -368,8 +411,10 @@ internal sealed partial class Expedition : G
     }
     void Step(float dt,P move,bool sprint,bool dodge,bool cast,bool interact,Spell skill=Spell.None,P target=default(P))
     {
+        if(departing){TickDeparture(dt);return;}
         shake=Math.Max(0,shake-dt*.95f);
         clock+=dt;elapsed+=dt;dashCooldown=Math.Max(0,dashCooldown-dt);invuln-=dt;healthFlash-=dt;
+        if(repel>0){move=new P();dodge=false;cast=false;skill=Spell.None;interact=false;}
         bool canCancel=casting==Spell.None||casting==Spell.Bolt;
         if(dodge&&canCancel&&dashCooldown<=.10f)
         {
@@ -387,7 +432,13 @@ internal sealed partial class Expedition : G
         }
         moving=move.Length>.05f||dash>0;
         sprinting=sprint&&moving&&dash<=0&&casting==Spell.None;
-        if(dash>0)
+        if(repel>0)
+        {
+            float step=Math.Min(dt,repel);
+            repel-=step;
+            Move(ref player,repelDir*(step*12),.31f);
+        }
+        else if(dash>0)
         {
             // Integrate a linearly decreasing speed without changing total travel.
             float portion=Math.Min(dt,dash)/RollDuration;
@@ -403,7 +454,9 @@ internal sealed partial class Expedition : G
         {
             if((player-Town.Exit).Length<1.7f)
             {
-                if(shards>=3){extraction=2.1f;Say("正在开启星门");}
+                if(warden!=null)Say("卫将封锁了星门");
+                else if(shards>=3&&!gateCleared)AwakenWarden();
+                else if(gateCleared){if(extraction<=0){extraction=ChargeDuration;noticeUntil=0;Play(Sounds.Gather);}}
                 else Say("需要 3 枚星屑才可启动");
             }
             else
@@ -419,8 +472,8 @@ internal sealed partial class Expedition : G
         }
         if(extraction>0)
         {
-            if((player-Town.Exit).Length>1.8f){extraction=0;Say("撤离中断");}
-            else {extraction-=dt;if(extraction<=0){extraction=0;won=true;Play(Sounds.Return);}}
+            if((player-Town.Exit).Length>1.8f){extraction=0;StopGathering();Say("撤离中断");}
+            else {extraction-=dt;if(extraction<=0){BeginDeparture();return;}}
         }
         for(int i=bolts.Count-1;i>=0;i--)
         {
@@ -429,9 +482,10 @@ internal sealed partial class Expedition : G
             if(!strike)
                 foreach(var slime in enemies)
                 {
-                    if(slime.Hp<=0||(slime.At-ahead).Length>.59f&&(slime.At-(ahead+bolt.At)*.5f).Length>.59f)continue;
+                    float hitRadius=slime==warden?1.18f:.59f;
+                    if(slime.Hp<=0||(slime.At-ahead).Length>hitRadius&&(slime.At-(ahead+bolt.At)*.5f).Length>hitRadius)continue;
                     HurtEnemy(slime,1);strike=true;Play(Sounds.Hit);
-                    if(slime.Hp>0&&clock>=slime.ThawAt)Move(ref slime.At,bolt.Velocity.Unit*.24f,.38f);
+                    if(slime!=warden&&slime.Hp>0&&clock>=slime.ThawAt)Move(ref slime.At,bolt.Velocity.Unit*.24f,.38f);
                     break;
                 }
             bolt.At=ahead;bolt.Life-=dt;
@@ -464,6 +518,7 @@ internal sealed partial class Expedition : G
         }
         return closest;
     }
+    void StopGathering(){if(sounds!=null)sounds.StopGathering();}
     void Play(int sound){if(sounds!=null&&preview==null)sounds.Play(sound);}
     void Say(string text){notice=text;noticeUntil=clock+2.5f;}
     void Burst(P at,float h,int c,int count)
@@ -555,8 +610,8 @@ internal sealed partial class Expedition : G
         if(shards!=3||stardust.Count!=0)throw new Exception("Automatic star pickup");
         player=Town.Exit; enemies.Clear();
         Step(.016f,new P(),false,false,false,true);
-        for(int i=0;i<60;i++)Step(.04f,new P(),false,false,false,false);
-        if(!won)throw new InvalidOperationException("Extraction check failed");
+        VerifyWarden();
+        VerifyDeparture();
         Reset();
         aim=new P(.23f,.97f).Unit;
         wind=1.1f;
@@ -566,8 +621,10 @@ internal sealed partial class Expedition : G
 
     void Draw(Size size,Point mouse,bool updateHud)
     {
-        glViewport(0,0,size.Width,size.Height);
+        sceneSize=BeginScene(size);
+        glViewport(0,0,sceneSize.Width,sceneSize.Height);
         glClearColor(.73f,.82f,.63f,1);glClear(0x4100);
+        if(departing){DrawDeparture(size,updateHud);return;}
         glEnable(Depth); glDisable(Blend);
         Projection(HalfView*size.Width/size.Height,HalfView,-75,75);
         glRotatef(Pitch,1,0,0);glRotatef(Yaw,0,1,0);
@@ -575,12 +632,14 @@ internal sealed partial class Expedition : G
         float extent=HalfView*size.Width/size.Height;
         town.DrawMap(map,camera,C*extent+S*HalfView/SP,S*extent+C*HalfView/SP);
         town.DrawCaches(wind);
+        foreach(var enemy in enemies)if(enemy.Hp>0&&BehindGate(enemy))DrawEnemy(enemy);
         DrawPortal();
         DrawSpells();
-        foreach(var slime in enemies)if(slime.Hp>0)DrawEnemy(slime);
+        foreach(var enemy in enemies)if(enemy.Hp>0&&!BehindGate(enemy))DrawEnemy(enemy);
         DrawCoins();
         DrawStars();
         DrawEnemyShots();
+        if(extraction>0)DrawGathering(ChargeDuration-extraction,1);
         DrawWizard();
         DrawFeedback();
         foreach(var bolt in bolts)
@@ -599,26 +658,77 @@ internal sealed partial class Expedition : G
         }
         DrawAmbient();
         DrawSunlight(size);
+        if(Aiming)DrawAim(size,mouse);
+        ResolveScene(size);
         DrawHud(size,updateHud);
     }
+    void DrawAim(Size size,Point mouse)
+    {
+        float unit=size.Height/(2*HalfView);
+        P relative=player-camera;
+        float x=size.Width*.5f+unit*(C*relative.X+S*relative.Z);
+        float y=size.Height*.5f+unit*(SP*(C*relative.Z-S*relative.X)-CP*.50f);
+        P direction=casting==Spell.Bolt&&!released?castAim:aim;
+        P heading=new P(C*direction.X+S*direction.Z,SP*(C*direction.Z-S*direction.X)).Unit;
+        float scale=Math.Max(1,size.Height/760f);
+        Projection(size.Width*.5,size.Height*.5,-1,1);
+        glTranslatef(-size.Width*.5f,size.Height*.5f,0);glScalef(1,-1,1);
+        glPushMatrix();
+        glTranslatef(x+heading.X*unit*1.28f,y+heading.Z*unit*1.28f,0);
+        glRotatef((float)(Math.Atan2(heading.Z,heading.X)*360/Tau),0,0,1);
+        glScalef(scale,scale,1);
+        // Dark keyline stays visible on grass, white core stays visible over spells.
+        for(int pass=0;pass<2;pass++)
+        {
+            float b=pass==0?3:0;
+            Color(pass==0?0x18283c:0xffe274);
+            glBegin(Triangles);
+            for(int side=-1;side<=1;side+=2)
+            {
+                V(12+b,0,0);V(-6-b,(9+b)*side,0);V(-1-b,0,0);
+            }
+            glEnd();
+        }
+        glPopMatrix();
+        if(usingPad)
+        {
+            P offset=ClampTarget(player+aim*6.25f)-camera;
+            mouse=new Point((int)(size.Width*.5f+unit*(C*offset.X+S*offset.Z)),
+                (int)(size.Height*.5f+unit*(SP*(C*offset.Z-S*offset.X)+CP*.35f)));
+        }
+        if(mouse.X<0||mouse.Y<0||mouse.X>=size.Width||mouse.Y>=size.Height)return;
+        glTranslatef(mouse.X,mouse.Y,0);glScalef(scale,scale,1);
+        glRotatef(90,1,0,0);
+        Ring(0,0,0,13,5,0x17273c);
+        Ring(0,0,0,11.5f,2,0xfffbe4);
+        Disc(0,0,0,3.6f,3.6f,0x17273c);
+        Disc(0,0,0,2,2,0xffdb63);
+        for(int i=0;i<4;i++)
+        {
+            glRotatef(90,0,1,0);
+            Jewel(0,14,3.5f,6,0x162337,1);
+            Jewel(0,14,1.8f,4,0xffdc63,1);
+        }
+    }
+
     void DrawWizard()
     {
         float x=player.X,z=player.Z;
-        Shadow(x,z,.55f,.46f,.083f,1.85f);
-        glEnable(Blend);glDepthMask(0);
-        Ring(x,.093f,z,.69f,.036f,0xffebae,.83f);
-        glDepthMask(1);glDisable(Blend);
-        if(usingPad)
+        if(!departing)
         {
-            P dot=ClampTarget(player+aim*6.25f);
-            Ring(dot.X,.12f,dot.Z,.27f,.06f,Gold);
+            Shadow(x,z,.55f,.46f,.083f,1.85f);
+            glEnable(Blend);glDepthMask(0);
+            Ring(x,.093f,z,.69f,.036f,0xffebae,.83f);
+            glDepthMask(1);glDisable(Blend);
+
+            if(invuln>0&&dash<=0&&((int)(invuln*22))%3==1)return;
         }
-        if(invuln>0&&dash<=0&&((int)(invuln*22))%3==1)return;
-        float pose=CastPose();
+        float pose=departing?0:CastPose();
         P facing=dash>0?dashDirection:casting==Spell.None?aim:castAim;
         float wave=moving?Sin(gait):0;
         float bob=moving?.05f*Math.Abs(wave):.015f*Sin(wind*3);
         glPushMatrix();glTranslatef(x,bob,z);
+        if(departing)PoseFlight();
         glRotatef((float)(Math.Atan2(facing.X,facing.Z)*360/Tau),0,1,0);
         if(dash>0)
         {
@@ -637,10 +747,15 @@ internal sealed partial class Expedition : G
         Frustum(0,.40f,-.035f,.402f,.385f,.086f,0x9f89bc,14);
         Orb(0,.79f,-.21f,.31f,.34f,.18f,0x8b6e60);
         Orb(0,.82f,-.33f,.27f,.19f,.063f,0xc19878);
+        glPushMatrix();
+        glTranslatef(-.32f,.74f,0);
+        glRotatef(-52*LiftPose,0,0,1);
+        glTranslatef(.32f,-.74f,0);
         Orb(-.36f,.60f,.097f,.14f,.20f,.145f,0x8071a5);
         
         Orb(-.37f,.48f,.18f,.11f,.12f,.11f,0xf1bd9c);
         
+        glPopMatrix();
         Orb(0,.79f,.07f,.35f,.133f,.29f,0xd78c78);
         Orb(-.23f,.70f,.29f,.102f,.17f,.064f,0xdd9980);
         Orb(.066f,.789f,.345f,.075f,.07f,.042f,0xffd190);
@@ -667,7 +782,7 @@ internal sealed partial class Expedition : G
         Box(.048f,1.53f,.332f,.17f,.125f,.071f,0xf0d098);
         Box(.048f,1.554f,.372f,.094f,.077f,.022f,0x786382);
         glPushMatrix(); glTranslatef(.30f,.69f,.065f);
-        glRotatef(71*pose,1,0,0); glRotatef(-21*pose,0,0,1);
+        glRotatef(71*pose,1,0,0); glRotatef(-21*pose+38*LiftPose,0,0,1);
         glTranslatef(-.30f,-.69f,-.065f);
         Orb(.37f,.60f,.125f,.14f,.19f,.14f,0x8071a5);
         Orb(.40f,.52f,.24f,.12f,.12f,.115f,0xf1bd9c);
@@ -679,21 +794,95 @@ internal sealed partial class Expedition : G
         Orb(0,1.05f,.02f,.084f,.098f,.091f,0xfbf0b6,9,5);
         glPopMatrix();glPopMatrix();
     }
+    // The clock face uses local X/Z coordinates. Its geometry never blocks a combatant.
+    static void Jewel(float x,float z,float w,float h,int color,float alpha)
+    {
+        Color(color,1,alpha);glBegin(Quads);
+        Quad(x-w,0,z,x,0,z-h,x+w,0,z,x,0,z+h);
+        glEnd();
+    }
+
+    static bool BehindGate(Enemy enemy)
+    {
+        P d=enemy.At-Town.Exit;
+        float depth=C*d.Z-S*d.X;
+        return enemy.Kind!=MonsterKind.Warden&&depth<0&&depth>-9&&Math.Abs(C*d.X+S*d.Z)<4;
+    }
+
     void DrawPortal()
     {
         P p=Town.Exit;
-        bool ready=shards>=3;
-        int c=ready?0xb8e9bb:0xafa0b8;
+        if(OutsideView(p,11))return;
+        bool locked=warden!=null,ready=shards>=3&&!locked;
+        int light=locked?0xff693b:ready?0x83e1d6:0xb2a0d8;
+        int deep=locked?0x581827:ready?0x005383:0x41238a;
+        float pulse=.5f+.5f*Sin(wind*3),t=wind*(ready?.46f:.2f);
         glEnable(Blend);glDepthMask(0);
-        Disc(p.X,.092f,p.Z,1.35f,1.35f,c,ready?.38f:.20f);
-        Ring(p.X,.098f,p.Z,1.29f,.06f,c,.92f);
-        Ring(p.X,.101f,p.Z,.84f+Sin(wind*2)*.10f,.025f,c,.77f);
-        glDepthMask(1);glDisable(Blend);
-        for(int i=0;i<8;i++)
+        Disc(p.X,.089f,p.Z,1.68f,1.68f,light,.22f+.15f*pulse);
+        Ring(p.X,.093f,p.Z,1.68f,.075f,light,1,64);
+        Ring(p.X,.095f,p.Z,1.58f-.65f*pulse,.035f,light,.67f,64);
+        // The upright ring overlays enemies behind it, but does not write depth.
+        glDisable(Depth);
+        glPushMatrix();glTranslatef(p.X,0,p.Z);glRotatef(-(departing?shotYaw:Yaw),0,1,0);
+        glTranslatef(0,2.38f+.035f*Sin(wind*1.5f),-1.32f);
+        glRotatef(departing?59+26*Ease(0,.86f,flight):59,1,0,0);
+        float size=.74f*(departing?1-Ease(.06f,.86f,flight):1);
+        glScalef(size,size,size);
+        float opacity=locked?.31f:.84f;
+        // Layered luminous rim and a spiral of falling stars.
+        for(int j=0;j<4;j++)Ring(0,0,0,3.27f+j*.073f,.082f,light,(4-j)*.02f*opacity,80);
+        glBegin(Fan);Color(0x0e1035,1,opacity);V(0,0,0);
+        Color(deep,1,opacity);
+        for(int j=0;j<=80;j++){float a=Tau*j/80;V(2.72f*Cos(a),0,2.72f*Sin(a));}
+        glEnd();
+        glBegin(Quads);
+        for(int arm=0;arm<5;arm++)
+            for(int j=0;j<48;j++)
+            {
+                float v=j/48f,r=.23f+2.44f*v,a=t+arm*Tau/5+v*3.7f;
+                float b=a+3.7f/48,r2=r+2.44f/48,w=.04f+.65f*v;
+                Color(light,1,opacity*(.15f+.39f*v));
+                V(r*Cos(a),0,r*Sin(a));V(r2*Cos(b),0,r2*Sin(b));
+                Color(light,1,0);
+                V(r2*Cos(b+w),0,r2*Sin(b+w));V(r*Cos(a+w),0,r*Sin(a+w));
+            }
+        glEnd();
+        for(int j=0;j<24;j++)
         {
-            float a=wind*(ready?1.4f:.32f)+i*Tau/8;
-            Orb(p.X+Cos(a)*1.01f,.4f+Sin(a*2)*.22f+(ready?.33f:0),p.Z+Sin(a)*1.01f,.068f,.09f,.068f,c,7,5);
+            float r=2.56f*((j*.613f+100-(t*.13f)%1)%1),a=j*2.4f+t;
+            float k=j%7==0?.063f:.026f;
+            Jewel(Cos(a)*r,Sin(a)*r,k,k*1.5f,0xffffff,opacity);
         }
+        Ring(0,0,0,3.27f,.63f,0x172844,1,80);
+        Ring(0,0,0,3.26f,.09f,0xb69462,1,80);
+        Ring(0,0,0,3.17f,.04f,0xffedb4,.65f,80);
+        Ring(0,0,0,2.83f,.055f,Gold,.75f,80);
+        Ring(0,0,0,2.69f,.095f,light,1,80);
+        for(int j=0;j<60;j++)
+        {
+            glPushMatrix();glRotatef(j*6+wind*3,0,1,0);
+            Jewel(0,2.98f,j%5==0?.096f:.033f,j%5==0?.16f:.082f,j%5==0?light:Gold,1);
+            glPopMatrix();
+        }
+        for(int j=-1;j<=1;j++)
+        {
+            glPushMatrix();glRotatef(j*49,0,1,0);glTranslatef(0,0,-.83f);glScalef(.74f,1,.74f);
+            Jewel(0,-3.18f,.46f,.76f,0x8f5928,1);
+            Jewel(0,-3.21f,.39f,.67f,Gold,1);
+            Jewel(0,-3.22f,.28f,.49f,0x16304e,1);
+            Jewel(0,-3.22f,.18f,.36f,j+1<shards?light:0x566482,1);
+            glPopMatrix();
+        }
+        if(!locked)
+        {
+            glScalef(.6f,.6f,.6f);
+            Jewel(0,0,.2f,1.03f,light,1);
+            Jewel(0,0,.94f,.18f,light,1);
+            Jewel(0,0,.29f,.64f,0xffffff,1);
+            Jewel(0,0,.54f,.24f,0xffffff,1);
+        }
+        glPopMatrix();
+        glEnable(Depth);glDepthMask(1);glDisable(Blend);
     }
     void DrawAmbient()
     {
@@ -707,7 +896,7 @@ internal sealed partial class Expedition : G
     }
     void DrawHud(Size size,bool update)
     {
-        int bitmapW=Math.Min(size.Width,1600),bitmapH=Math.Max(1,(int)((double)bitmapW*size.Height/size.Width));
+        int bitmapW=Math.Min(size.Width,1920),bitmapH=Math.Max(1,(int)((double)bitmapW*size.Height/size.Width));
         if(overlay==null||overlay.Width!=bitmapW||overlay.Height!=bitmapH)
         {
             if(overlay!=null)overlay.Dispose();
@@ -748,13 +937,14 @@ internal sealed partial class Expedition : G
         {
             gfx.SmoothingMode=SmoothingMode.AntiAlias;
             gfx.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+            if(e.departing){if(e.won||e.pause)Modal(gfx,w,h,e);return;}
             for(int i=0;i<5;i++)Heart(gfx,43+i*24,40,9,i<e.hp?0xff605c:0x68767c);
             using(var outline=Path(33,58,116,6,3))
             using(var edge=new Pen(DrawingColor(Ink,210),2))
                 gfx.DrawPath(edge,outline);
             if(e.mana>0)Round(gfx,33,58,116*e.mana/100,6,0x61e2ff,255,3);
             Star(gfx,41,90,8,Gold);
-            Text(gfx,e.shards>=3?"前往东南湖滨的星门":"靠近拾取 3 枚星屑",body,Cream,57,79);
+            Text(gfx,e.warden!=null?"击败刻轮卫将":e.extraction>0?"留在星门阵内":e.gateCleared?"重新启动星门":e.shards>=3?"前往东南湖滨的星门":"靠近拾取 3 枚星屑",body,Cream,57,79);
             Circle(gfx,w-121,39,9,0x543d29);
             Circle(gfx,w-121,39,7,0xffc342);
             Circle(gfx,w-121,39,4,0xffe598);
@@ -769,20 +959,40 @@ internal sealed partial class Expedition : G
             bool modal=e.pause||e.won||e.dead;
             if(e.healthFlash>0) using(var pen=new Pen(DrawingColor(0xd66f78,(int)(e.healthFlash*680)),7)) gfx.DrawRectangle(pen,4,4,w-8,h-8);
             if(modal){Modal(gfx,w,h,e);return;}
+            if(e.shards>=3&&e.warden==null&&e.OutsideView(Town.Exit,-1))
+            {
+                P delta=Town.Exit-e.camera;
+                float dx=C*delta.X+S*delta.Z,dy=(C*delta.Z-S*delta.X)*SP;
+                float scale=1/Math.Max(Math.Abs(dx)/(w/2-64),Math.Abs(dy)/(h/2-106));
+                float gx=w/2+dx*scale,gy=h/2+dy*scale;
+                if(gx>w-241&&gy>h-230)gy=h-251;
+                Star(gfx,gx,gy,11,0x6effed);
+                Center(gfx,"星门",label,Cream,gx,gy+21,70,23);
+            }
+            if(e.warden!=null)
+            {
+                Enemy boss=e.warden;
+                float ratio=(float)boss.Hp/boss.MaxHp;
+                Center(gfx,ratio<=.5f?"刻轮卫将  ·  过载":"刻轮卫将",label,Cream,w/2,32,320,25);
+                Round(gfx,w/2-211,49,422,14,0x281e27,235,7);
+                Round(gfx,w/2-208,52,416*ratio,8,ratio<=.5f?0xff5437:0xff9461,255,4);
+                Star(gfx,w/2-211,56,8,Gold);Star(gfx,w/2+211,56,8,Gold);
+                Center(gfx,boss.Hp+" / "+boss.MaxHp,mono,Cream,w/2,75,116,18);
+            }
             string prompt="";
             string interact=e.usingPad?"A":"E";
             float distance=(e.player-Town.Exit).Length;
-            if(e.extraction>0)prompt="星门开启中 · "+e.extraction.ToString("0.0")+" 秒";
-            else if(distance<1.7f)prompt=e.shards>=3?interact+"  启动星门":"星门需要 3 枚星屑";
+            if(e.extraction>0)prompt="魔力汇聚中 · "+e.extraction.ToString("0.0")+" 秒";
+            else if(distance<1.7f)prompt=e.warden!=null?"星门已封锁":e.gateCleared?interact+"  重新启动星门":e.shards>=3?interact+"  启动星门":"星门需要 3 枚星屑";
             else if(e.Closest()!=null)prompt=interact+"  搜索宝箱";
             if(prompt.Length>0)
             {
                 Center(gfx,prompt,label,Cream,w/2,h-165,231,38);
-                if(e.extraction>0)Round(gfx,w/2-107,h-146,214*(1-e.extraction/2.1f),3,Mint,255,1);
+                if(e.extraction>0)Round(gfx,w/2-107,h-146,214*(1-e.extraction/ChargeDuration),3,Mint,255,1);
             }
             if(e.noticeUntil>e.clock)
             {
-                Center(gfx,e.notice,body,Gold,w/2,52,267,36);
+                Center(gfx,e.notice,body,Gold,w/2,e.warden!=null?102:52,267,36);
             }
         }
         void SkillBar(Graphics g,float center,float y,Expedition e)

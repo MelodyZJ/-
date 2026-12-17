@@ -75,7 +75,9 @@ internal sealed partial class Town : G
         uint list=glGenLists(1);
         stageParts=true;
         glNewList(list,0x1300);
-        Ground(0,0,240,240,0xbad398,-.01f);
+        // Smaller tiles keep the distance fog continuous in the low-angle exit shot.
+        for(int z=-120;z<120;z+=8)for(int x=-120;x<120;x+=8)
+            Ground(x+4,z+4,8,8,0xbad398,-.01f);
         for(int z=-46;z<46;z+=2)for(int x=-46;x<46;x+=2)
         {
             int[] greens={0xb9d397,0xbdd598,0xb6d198,0xbcd498,0xb8d298,0xbcd69b,0xb5d098,0xbad398};
@@ -493,18 +495,13 @@ internal sealed partial class Town : G
     void PortalFrame()
     {
         float x=Exit.X,z=Exit.Z;
-        Disc(x,.062f,z,1.53f,1.53f,0xc3b2a0);
-        for(int i=0;i<13;i++)
+        Disc(x,.061f,z,2.19f,2.19f,0x263954,1,64);
+        Ring(x,.066f,z,2.16f,.11f,0xe3ad50,1,64);
+        Ring(x,.071f,z,1.77f,.05f,0xffda8c,1,64);
+        for(int i=0;i<24;i++)
         {
-            float a=i*Tau/13;
-            Orb(x+Cos(a)*1.47f,.14f,z+Sin(a)*1.47f,.21f,.14f,.21f,0xe7d9b4,7,4);
-        }
-        for(int i=-1;i<=1;i+=2)
-        {
-            Box(x+i*1.68f,.025f,z,.53f,.24f,.53f,0xb29a8b);
-            Box(x+i*1.68f,.25f,z,.36f,1.10f,.39f,0x8a858a);
-            Frustum(x+i*1.68f,1.34f,z,.30f,.23f,.17f,0xb49b9e,8);
-            Orb(x+i*1.68f,1.65f,z,.18f,.24f,.17f,0x9aceb4);
+            float a=i*Tau/24;
+            Disc(x+Cos(a)*1.91f,.076f,z+Sin(a)*1.91f,.083f,.083f,0xffda8c,1,4);
         }
     }
     internal void DrawCaches(float time)

@@ -1,7 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 
-internal enum MonsterKind { Slime, Sprout, Wisp, Golem }
+internal enum MonsterKind { Slime, Sprout, Wisp, Golem, Warden }
 
 internal sealed class Enemy
 {
@@ -36,6 +36,11 @@ internal sealed partial class Expedition
     int navFocus=-1;
     const int EnemyLimit=120;
     const float InitialClearance=18f;
+    const float GateClearance=14f;
+    bool CanSpawn(P p)
+    {
+        return (p-Town.Exit).Length>=GateClearance&&OutsideView(p,3.5f)&&!town.Blocks(p,.58f);
+    }
     float nextWave;
     int waveNumber;
     static readonly P[] NavDirections={new P(1,0),new P(-1,0),new P(0,1),new P(0,-1)};
@@ -54,7 +59,7 @@ internal sealed partial class Expedition
         SpawnPack(6.8f,-34.2f,MonsterKind.Golem,MonsterKind.Sprout,MonsterKind.Slime,MonsterKind.Wisp);
         SpawnPack(-32.8f,6.2f,MonsterKind.Golem,MonsterKind.Sprout,MonsterKind.Wisp,MonsterKind.Sprout);
         SpawnPack(34.0f,9.2f,MonsterKind.Wisp,MonsterKind.Slime,MonsterKind.Sprout,MonsterKind.Golem);
-        SpawnPack(37.8f,21.8f,MonsterKind.Golem,MonsterKind.Sprout,MonsterKind.Wisp,MonsterKind.Slime);
+        SpawnPack(21.5f,32.5f,MonsterKind.Golem,MonsterKind.Sprout,MonsterKind.Wisp,MonsterKind.Slime);
         SpawnPack(-9.7f,33.1f,MonsterKind.Golem,MonsterKind.Wisp,MonsterKind.Slime,MonsterKind.Sprout);
         SpawnPack(27.5f,-22.0f,MonsterKind.Slime,MonsterKind.Sprout,MonsterKind.Wisp);
         SpawnPack(-25.8f,23.0f,MonsterKind.Golem,MonsterKind.Sprout,MonsterKind.Slime);
@@ -64,11 +69,12 @@ internal sealed partial class Expedition
     {
         for(int i=0;i<kinds.Length;i++)
         {
-            for(int attempt=0;attempt<36;attempt++)
+            for(int attempt=0;attempt<100;attempt++)
             {
                 float angle=i*Tau/kinds.Length+attempt*2.4f,r=1.15f+attempt*.14f;
                 P pos=new P(x+Cos(angle)*r,z+Sin(angle)*r);
-                if((pos-Town.Start).Length<InitialClearance||town.Blocks(pos,.57f))continue;
+                if(attempt>=36)pos=Town.Start+new P(Cos(angle),Sin(angle))*(26+attempt%21);
+                if(!CanSpawn(pos)||(pos-Town.Start).Length<InitialClearance)continue;
                 bool crowded=false;
                 foreach(var other in enemies)if((other.At-pos).Length<1.13f){crowded=true;break;}
                 if(crowded)continue;
@@ -77,9 +83,17 @@ internal sealed partial class Expedition
         }
     }
 
+    float viewWidth=HalfView*1280/760;
+    bool OutsideView(P point,float margin)
+    {
+        P d=point-camera;
+        return Math.Abs(C*d.X+S*d.Z)>viewWidth+margin||
+               Math.Abs((C*d.Z-S*d.X)*SP)>HalfView+margin;
+    }
+
     void TickReinforcements()
     {
-        if(clock<nextWave)return;
+        if(warden!=null||gateCleared||clock<nextWave)return;
         int tier=Math.Min(6,(int)(clock/60));
         nextWave=clock+15-tier;
         waveNumber++;
@@ -92,16 +106,16 @@ internal sealed partial class Expedition
             for(int attempt=0;attempt<48;attempt++)
             {
                 float angle=waveNumber*2.4f+i*Tau/count+attempt*2.4f;
-                float radius=10f+(attempt*7+i*3+waveNumber)%6;
+                float radius=19f+(attempt*7+i*3+waveNumber)%14;
                 P at=player+new P(Cos(angle),Sin(angle))*radius;
-                if(town.Blocks(at,.58f)||navDistance[Cell(at)]<0||(at-Town.Exit).Length<3)continue;
+                if(!CanSpawn(at)||navDistance[Cell(at)]<0)continue;
                 bool occupied=false;
                 foreach(var other in enemies)
                     if((other.At-at).Length<1.35f){occupied=true;break;}
                 if(occupied)continue;
                 int kind=(waveNumber+i)%health.Length;
                 var enemy=new Enemy(at.X,at.Z,health[kind],(MonsterKind)kind);
-                enemy.AlertUntil=clock+11;
+                enemy.AlertUntil=clock+19;
                 enemies.Add(enemy);
                 Burst(at,.35f,0xd3b1f7,8);
                 break;
@@ -117,7 +131,7 @@ internal sealed partial class Expedition
         clock=15;TickReinforcements();
         if(enemies.Count!=52)throw new InvalidOperationException("First wave");
         for(int i=50;i<enemies.Count;i++)
-            if((enemies[i].At-player).Length<9.9f||town.Blocks(enemies[i].At,.5f))
+            if(!OutsideView(enemies[i].At,3.5f)||(enemies[i].At-player).Length<9.9f||town.Blocks(enemies[i].At,.5f))
                 throw new InvalidOperationException("Invalid spawn point");
         clock=60;TickReinforcements();
         if(enemies.Count!=55||nextWave!=74)throw new InvalidOperationException("Wave scaling");
@@ -125,6 +139,15 @@ internal sealed partial class Expedition
         if(enemies.Count!=EnemyLimit)throw new InvalidOperationException("Wave population limit");
         enemies[0].Hp=0;clock=nextWave;TickReinforcements();
         if(enemies.Count!=EnemyLimit||enemies[0].Hp==0)throw new InvalidOperationException("Wave replacement");
+        // Exercise waves with the gate outside the viewport but inside spawn range.
+        player=camera=Town.Exit-new P(24,0);
+        for(int wave=0;wave<40;wave++)
+        {
+            enemies.Clear();clock=nextWave;TickReinforcements();
+            if(enemies.Count==0)throw new Exception("Missing reinforcements");
+            foreach(var e in enemies)
+                if((e.At-Town.Exit).Length<GateClearance)throw new Exception("Wave near gate");
+        }
         Reset();
     }
 
@@ -133,7 +156,7 @@ internal sealed partial class Expedition
         Reset();
         if(enemies.Count!=50)throw new InvalidOperationException("Monster spawn count");
         foreach(var monster in enemies)
-            if(town.Blocks(monster.At,.32f))throw new InvalidOperationException("Blocked monster spawn");
+            if(!CanSpawn(monster.At))throw new InvalidOperationException("Invalid starting monster position");
         for(int frame=0;frame<890;frame++)
             Step(1f/60,new P(),false,false,false,false);
         foreach(var enemy in enemies)
@@ -229,6 +252,7 @@ internal sealed partial class Expedition
             if(e.Hp<=0)continue;
             e.Flash-=dt;
             if(clock<e.ThawAt||clock<e.StaggerUntil)continue;
+            if(e==warden){TickWarden(dt);if(dead)break;continue;}
             int kind=(int)e.Kind;
             P to=player-e.At;
             float distance=to.Length,radius=e.Kind==MonsterKind.Golem?.44f:.34f;
@@ -325,7 +349,8 @@ internal sealed partial class Expedition
     void DrawEnemy(Enemy e)
     {
         float x=e.At.X,z=e.At.Z;
-        if(Math.Abs(x-camera.X)>21||Math.Abs(z-camera.Z)>19)return;
+        if(e==warden){DrawWarden();return;}
+        if(OutsideView(e.At,3))return;
         bool frozen=clock<e.ThawAt;
         int kind=(int)e.Kind;
         float size=e.Kind==MonsterKind.Golem?1.43f:e.Kind==MonsterKind.Sprout?.89f:1;

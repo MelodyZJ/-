@@ -53,9 +53,9 @@ internal sealed partial class Town
                 for(int j=0;j<3;j++)Flowers(x-.59f+j*.5f,z+.46f,0xffd4a8);
             }
         Pond(32.0f,16.8f);
-        Lamp(34.6f,4.2f);Lamp(38.9f,13.6f);Lamp(35.2f,25.5f);Lamp(40.8f,25.5f);
+        Lamp(34.6f,4.2f);Lamp(38.9f,13.6f);Lamp(34.45f,26.6f);Lamp(41.5f,25.9f);
         Lamp(-35.5f,4.0f);Lamp(-3.5f,-34);Lamp(-3.3f,31);
-        Bench(-39.6f,4.9f);Bench(30.4f,12.6f);Bench(39.9f,25.7f);Bench(-12.5f,32);
+        Bench(-39.6f,4.9f);Bench(30.4f,12.6f);Bench(40.55f,27.1f);Bench(-12.5f,32);
     }
 
     readonly List<Solid> canopies=new List<Solid>();

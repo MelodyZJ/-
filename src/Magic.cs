@@ -143,7 +143,7 @@ internal sealed partial class Expedition
                 fields.Add(new Field{Center=castTarget,Kind=Spell.Freeze});
                 foreach(var slime in enemies)
                     if(slime.Hp>0&&(slime.At-castTarget).Length<=FreezeRadius)
-                        {slime.ThawAt=clock+3f;slime.Windup=false;}
+                        {slime.ThawAt=clock+(slime==warden?.85f:3f);slime.Windup=false;}
                 Burst(castTarget,.25f,0xb3e6fc,23);AddCombatFx(castTarget,Spell.Freeze,.49f,FreezeRadius,0xa1ebff,.087f);Play(Sounds.Freeze);
                 break;
         }
@@ -156,6 +156,7 @@ internal sealed partial class Expedition
         slime.Flash=.13f;slime.AlertUntil=clock+4;
         if(slime.Hp==0)
         {
+            if(slime==warden)DefeatWarden();
             coins.Add(new CoinDrop{At=slime.At,Born=clock});
             Burst(slime.At,.46f,0xccaddd,18);
         }
@@ -181,8 +182,8 @@ internal sealed partial class Expedition
             }
             if(victim!=null)
             {
-                HurtEnemy(victim,6);victim.Windup=false;victim.StaggerUntil=clock+.32f;
-                if(victim.Hp>0&&clock>=victim.ThawAt)Move(ref victim.At,(f.End-f.Start).Unit*.58f,.44f);
+                HurtEnemy(victim,6);if(victim!=warden)victim.Windup=false;victim.StaggerUntil=clock+.32f;
+                if(victim!=warden&&victim.Hp>0&&clock>=victim.ThawAt)Move(ref victim.At,(f.End-f.Start).Unit*.58f,.44f);
             }
             Burst(f.End,.28f,0xffa858,29);
             Burst(f.End,.51f,0xffe2a1,14);
@@ -203,7 +204,7 @@ internal sealed partial class Expedition
                         {
                             hit=true;
                             HurtEnemy(slime,1);
-                            slime.StaggerUntil=clock+.12f;
+                            if(slime!=warden)slime.StaggerUntil=clock+.12f;
                             Burst(slime.At,.65f,0xdfc5ff,6);
                         }
                     Burst(field.Center,.38f,0xd3baff,11);

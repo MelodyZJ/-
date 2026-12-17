@@ -60,6 +60,76 @@ internal class G
     internal const uint Depth=0x0B71, Blend=0x0BE2, Texture=0x0DE1, Quads=7, Triangles=4, Fan=6;
     internal static IntPtr Dc;
     static IntPtr context;
+    // Resolve a 2x scene into the window. Legacy OpenGL drivers use native rendering.
+    [DllImport(GL,ExactSpelling=true,CharSet=CharSet.Ansi)] static extern IntPtr wglGetProcAddress(string name);
+    delegate void Generate(int count,out uint id);
+    delegate void Bind(uint target,uint id);
+    delegate void Attach(uint target,uint attachment,uint type,uint id,int level);
+    delegate uint Status(uint target);
+    delegate void Blit(int x,int y,int w,int h,int x2,int y2,int w2,int h2,uint mask,uint filter);
+    static Bind bindFrame;
+    static Blit blit;
+    static Status checkFrame;
+    static uint frame,colorBuffer,depthBuffer;
+    static Size allocated;
+    const uint Framebuffer=0x8D40;
+    static T Extension<T>(string name) where T:class
+    {
+        var address=wglGetProcAddress(name);
+        return address.ToInt64()<=3?null:Marshal.GetDelegateForFunctionPointer(address,typeof(T)) as T;
+    }
+    static void InitResolution()
+    {
+        var generate=Extension<Generate>("glGenFramebuffers");
+        var attach=Extension<Attach>("glFramebufferTexture2D");
+        bindFrame=Extension<Bind>("glBindFramebuffer");
+        blit=Extension<Blit>("glBlitFramebuffer");
+        checkFrame=Extension<Status>("glCheckFramebufferStatus");
+        if(generate==null||attach==null||bindFrame==null||blit==null||checkFrame==null)return;
+        generate(1,out frame);
+        bindFrame(Framebuffer,frame);
+        glGenTextures(1,out colorBuffer);glGenTextures(1,out depthBuffer);
+        glBindTexture(Texture,colorBuffer);
+        attach(Framebuffer,0x8CE0,Texture,colorBuffer,0);
+        glBindTexture(Texture,depthBuffer);
+        attach(Framebuffer,0x8D00,Texture,depthBuffer,0);
+        bindFrame(Framebuffer,0);
+    }
+    static bool resolving;
+    internal static Size BeginScene(Size window)
+    {
+        resolving=false;
+        if(frame==0||(long)window.Width*window.Height>2400000)return window;
+        Size target=new Size(window.Width*2,window.Height*2);
+        bindFrame(Framebuffer,frame);
+        if(target!=allocated)
+        {
+            foreach(uint id in new[]{colorBuffer,depthBuffer})
+            {
+                glBindTexture(Texture,id);
+                glTexParameteri(Texture,0x2801,0x2600);
+                glTexParameteri(Texture,0x2800,0x2600);
+                glTexImage2D(Texture,0,id==colorBuffer?0x8058:0x81A6,target.Width,target.Height,0,
+                    id==colorBuffer?0x1908u:0x1902u,0x1405,IntPtr.Zero);
+            }
+            if(checkFrame(Framebuffer)!=0x8CD5||glGetError()!=0)
+            {
+                bindFrame(Framebuffer,0);frame=0;return window;
+            }
+            allocated=target;
+        }
+        resolving=true;
+        return target;
+    }
+    internal static void ResolveScene(Size window)
+    {
+        if(!resolving)return;
+        bindFrame(0x8CA9,0);
+        blit(0,0,allocated.Width,allocated.Height,0,0,window.Width,window.Height,0x4000,0x2601);
+        bindFrame(Framebuffer,0);
+        glViewport(0,0,window.Width,window.Height);
+    }
+
     internal static void Open(IntPtr window)
     {
         Dc=GetDC(window);
@@ -68,6 +138,7 @@ internal class G
         if(index==0 || !SetPixelFormat(Dc,index,ref f)) throw new InvalidOperationException("无法设置 OpenGL 像素格式。");
         context=wglCreateContext(Dc);
         if(context==IntPtr.Zero || !wglMakeCurrent(Dc,context)) throw new InvalidOperationException("无法建立 OpenGL 上下文。");
+        InitResolution();
         glBlendFunc(0x0302,0x0303);
     }
     internal static void Close(IntPtr window)

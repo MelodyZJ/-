@@ -4,11 +4,11 @@ using System.Media;
 
 internal sealed class Sounds : IDisposable
 {
-    internal const int Collect=0,Hurt=1,Dash=2,HitAlt=3,Return=4,Fireball=5,Storm=6,Freeze=7,Impact=8,Thunder=9,Hit=10,FireHit=11,StormHit=12,Coin=13;
+    internal const int Collect=0,Hurt=1,Dash=2,HitAlt=3,Return=4,Fireball=5,Storm=6,Freeze=7,Impact=8,Thunder=9,Hit=10,FireHit=11,StormHit=12,Coin=13,Gather=14,Rise=15,Vanishing=16;
     const int Rate=24000;
     const double Tau=2*Math.PI;
-    readonly SoundPlayer[] players=new SoundPlayer[Coin+1];
-    readonly MemoryStream[] streams=new MemoryStream[Coin+1];
+    readonly SoundPlayer[] players=new SoundPlayer[Vanishing+1];
+    readonly MemoryStream[] streams=new MemoryStream[Vanishing+1];
     int active=-1;
     bool alternateHit;
 
@@ -28,6 +28,10 @@ internal sealed class Sounds : IDisposable
         Register(FireHit,.34,(t,n)=>.72*Explosion(t,n)+.83*HitCue(t*.88,n));
         Register(StormHit,.29,(t,n)=>.68*Thunderclap(t,n)+.78*HitCue(t*1.12,n));
         Chime(Coin,.077,1318,1976);
+        Register(Gather,2.1,(t,n)=>Math.Sin(t*Math.PI/2.1)*(.11*Tone(t,196,93)+.08*Tone(t,294,139.5)+.05*Tone(t,784,372)));
+        Register(Rise,4.7,(t,n)=>Env(t,.02,1.6)*(.20*Tone(t,131,-6)+.14*Tone(t,392,0)+.12*Tone(t,523,0)+.05*n)
+            +Env(t,1.3,2.4)*(.15*Tone(t,784,0)+.11*Tone(t,987.77,0)+.07*Tone(t,1174.66,0)));
+        Register(Vanishing,2.2,(t,n)=>Env(t,.012,.61)*(.17*Tone(t,1046.5,0)+.12*Tone(t,1568,0)+.08*Tone(t,2093,0)));
     }
 
     static double HitCue(double t,double noise)
@@ -92,6 +96,11 @@ internal sealed class Sounds : IDisposable
         }
         if(active>=0)players[active].Stop();
         players[sound].Play();active=sound;
+    }
+
+    internal void StopGathering()
+    {
+        if(active==Gather){players[active].Stop();active=-1;}
     }
 
     public void Dispose()
