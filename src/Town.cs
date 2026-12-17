@@ -16,6 +16,23 @@ internal sealed class Solid
 {
     internal float X,Z,W,D,Height;
     internal Solid(float x,float z,float w,float d,float height){X=x;Z=z;W=w;D=d;Height=height;}
+    internal bool Vaultable;
+
+    // Clip the roll segment against the obstacle expanded by the player's radius.
+    static bool ClipAxis(float offset,float delta,float extent,ref float enter,ref float exit)
+    {
+        if(Math.Abs(delta)<.00001f)return Math.Abs(offset)<extent;
+        float a=(-extent-offset)/delta,b=(extent-offset)/delta;
+        enter=Math.Max(enter,Math.Min(a,b));
+        exit=Math.Min(exit,Math.Max(a,b));
+        return enter<exit;
+    }
+    internal bool Crosses(P start,P travel,float radius)
+    {
+        float enter=0,exit=1;
+        return ClipAxis(start.X-X,travel.X,W/2+radius,ref enter,ref exit)
+            && ClipAxis(start.Z-Z,travel.Z,D/2+radius,ref enter,ref exit);
+    }
     internal bool At(P p,float r){return Math.Abs(p.X-X)<W/2+r&&Math.Abs(p.Z-Z)<D/2+r;}
 }
 internal sealed class Cache
@@ -35,38 +52,76 @@ internal sealed partial class Town : G
     internal readonly List<Solid> Walls=new List<Solid>();
     readonly Random rng=new Random(4721);
     float R(float max){return (float)rng.NextDouble()*max;}
+    // Expand bins once for the largest common query, including star placement.
+    const float Padding=1.7f;
+    const int Bins=27;
+    readonly List<Solid>[] nearby=new List<Solid>[Bins*Bins];
+    bool indexed;
+    static int Bin(float x){return Math.Max(0,Math.Min(Bins-1,(int)((x+Edge)*(Bins/(2*Edge)))));}
+    void IndexWalls()
+    {
+        for(int i=0;i<nearby.Length;i++)nearby[i]=new List<Solid>();
+        foreach(var wall in Walls)
+        {
+            float dx=wall.W/2+Padding,dz=wall.D/2+Padding;
+            for(int z=Bin(wall.Z-dz);z<=Bin(wall.Z+dz);z++)
+            for(int x=Bin(wall.X-dx);x<=Bin(wall.X+dx);x++)
+                nearby[z*Bins+x].Add(wall);
+        }
+        indexed=true;
+    }
     internal bool Blocks(P p,float radius,float height=0)
     {
         if(Math.Abs(p.X)>Edge-radius||Math.Abs(p.Z)>Edge-radius)return true;
-        foreach(var wall in Walls) if(wall.Height>=height&&wall.At(p,radius))return true;
+        var candidates=indexed&&radius<=Padding?nearby[Bin(p.Z)*Bins+Bin(p.X)]:Walls;
+        foreach(var wall in candidates) if(wall.Height>=height&&wall.At(p,radius))return true;
         return false;
+    }
+    internal float VaultHeight(P start,P travel,float radius)
+    {
+        if(Blocks(start+travel,radius+.01f))return 0;
+        float highest=0;
+        foreach(var wall in Walls)
+        {
+            if(!wall.Crosses(start,travel,radius))continue;
+            if(!wall.Vaultable)return 0;
+            highest=Math.Max(highest,wall.Height);
+        }
+        return highest;
     }
     sealed class MapPart
     {
         internal P At;
-        internal float Radius;
+        internal float Radius,Flex;
+        internal bool Blossom;
         internal Action Geometry;
         internal uint List;
     }
     readonly List<MapPart> mapParts=new List<MapPart>();
+    readonly List<MapPart> leafyTrees=new List<MapPart>();
     bool stageParts,compileParts;
 
-    bool Stage(float x,float z,float radius,Action geometry)
+    bool Stage(float x,float z,float radius,Action geometry,float flex=0,bool leafy=false,bool blossom=false)
     {
         if(!stageParts)return false;
-        mapParts.Add(new MapPart{At=new P(x,z),Radius=radius,Geometry=geometry});
+        var part=new MapPart{At=new P(x,z),Radius=radius,Geometry=geometry,Flex=flex,Blossom=blossom};
+        mapParts.Add(part);
+        if(leafy)leafyTrees.Add(part);
         return true;
     }
-    void Wall(float x,float z,float w,float d,float h)
+    void Wall(float x,float z,float w,float d,float h,bool vaultable=false)
     {
-        if(!compileParts)Walls.Add(new Solid(x,z,w,d,h));
+        if(!compileParts)Walls.Add(new Solid(x,z,w,d,h){Vaultable=vaultable});
     }
-    internal void DrawMap(uint ground,P camera,float visibleX,float visibleZ)
+    internal void DrawMap(uint ground,P camera,float visibleX,float visibleZ,float time)
     {
         glCallList(ground);
         foreach(var part in mapParts)
             if(Math.Abs(camera.X-part.At.X)<visibleX+part.Radius&&Math.Abs(camera.Z-part.At.Z)<visibleZ+part.Radius)
-                glCallList(part.List);
+            {
+                if(part.Flex>0)DrawWindblownTree(part,time);
+                else glCallList(part.List);
+            }
     }
     uint tileTexture;
     internal uint Build()
@@ -139,8 +194,8 @@ internal sealed partial class Town : G
         Lamp(-12.8f,3.8f); Lamp(13,3.85f); Lamp(19.1f,13.7f); Lamp(22,15);
         Planter(-5.1f,-6.3f,1.3f); Planter(4.7f,-5.9f,1.35f); Planter(10.2f,-5.9f,1.2f);
         Planter(-11,9.0f,1.6f); Planter(-5.5f,6,1.2f);
-        Car(-7.1f,-1.6f,90,0xe9b451); Car(13.8f,1.75f,90,0x75a4a2);
-        Car(-1.32f,13.7f,0,0xd68275);
+        Car(-7.1f,-1.6f,90,0xe9b451); Car(13.8f,1.63f,90,0x75a4a2);
+        Car(-1.04f,13.7f,0,0xd68275);
         for(int i=0;i<14;i++)
         {
             float x=(i*7.41f)%50-25, z=(i%2==0?-1:1)*2.69f;
@@ -167,7 +222,7 @@ internal sealed partial class Town : G
                 Orb(x,.49f,z,.09f,.10f,.13f,0x6c9c68,7,4);
             }
         }
-        Wall(7.3f,8.24f,4.6f,2.56f,.23f);
+        Wall(7.3f,8.24f,4.6f,2.56f,.23f,true);
         for(int i=0;i<24;i++)
         {
             float x=4+i*.24f; Ground(x,-2.2f,.09f,.55f,0x9ba499,.04f);
@@ -185,6 +240,7 @@ internal sealed partial class Town : G
             part.Geometry=null;
         }
         compileParts=false;
+        IndexWalls();
         return list;
     }
     void Paving(float x,float z,float w,float d)
@@ -290,7 +346,7 @@ internal sealed partial class Town : G
     void Tree(float x,float z,float s,bool pink)
     {
         if(stageParts)canopies.Add(new Solid(x,z,2.6f*s,2.6f*s,0));
-        if(Stage(x,z,3.9f*s,()=>Tree(x,z,s,pink))){Wall(x,z,.44f*s,.44f*s,1.6f*s);return;}
+        if(Stage(x,z,3.9f*s,()=>Tree(x,z,s,pink),.049f,true,pink)){Wall(x,z,.44f*s,.44f*s,1.6f*s);return;}
         glPushMatrix(); glTranslatef(x,0,z); glScalef(s,1,s);
         TreeShadow();
         glScalef(1,s,1);
@@ -309,6 +365,7 @@ internal sealed partial class Town : G
     }
     void House(float x,float z,float w,float d,int wall,int roof,bool shop)
     {
+        if(stageParts)chimneys.Add(new P(x-w*.27f,z-d*.16f));
         if(Stage(x,z,Math.Max(w,d)*.75f+3,()=>House(x,z,w,d,wall,roof,shop))){Wall(x,z,w+.15f,d+.14f,2.48f);return;}
         BuildingShadow(x,z,w,d,3.82f);
         glPushMatrix(); glTranslatef(x,0,z);
@@ -397,30 +454,21 @@ internal sealed partial class Town : G
     }
     void Fountain(float x,float z)
     {
+        if(stageParts)fountain=new P(x,z);
         if(Stage(x,z,3,()=>Fountain(x,z))){Wall(x,z,2.46f,2.46f,.47f);return;}
         Shadow(x,z,1.44f,1.44f,.076f,1.15f);
         Frustum(x,.06f,z,1.40f,1.49f,.18f,0xb6ad9d,16);
         Frustum(x,.23f,z,1.43f,1.43f,.20f,0xd8c8ad,16);
         Disc(x,.448f,z,1.27f,1.27f,0x78b6b7);
-        Ring(x,.452f,z,1.06f,.022f,0xb1d8c9,.96f);
         Frustum(x,.44f,z,.50f,.34f,.45f,0xc2bda4,12);
         Frustum(x,.89f,z,.32f,.73f,.22f,0xdfd1b1,16);
         Disc(x,1.115f,z,.64f,.64f,0x86c5bc);
         Orb(x,1.22f,z,.23f,.29f,.23f,0xf3e2bf);
-        for(int i=0;i<8;i++)
-        {
-            float a=i*Tau/8;
-            for(int j=1;j<7;j++)
-            {
-                float t=j/7f;
-                Orb(x+Cos(a)*t*1.05f,1.43f+(float)Math.Sin(t*3.14f)*.29f-t*.65f,z+Sin(a)*t*1.05f,.034f,.041f,.034f,0xc2e7d8,6,3);
-            }
-        }
         Wall(x,z,2.46f,2.46f,.47f);
     }
     void Bench(float x,float z)
     {
-        if(Stage(x,z,1.8f,()=>Bench(x,z))){Wall(x,z,1.64f,.44f,.50f);return;}
+        if(Stage(x,z,1.8f,()=>Bench(x,z))){Wall(x,z,1.64f,.44f,.50f,true);return;}
         Shadow(x,z,.96f,.44f);
         for(int i=-1;i<=1;i+=2)
         {
@@ -429,7 +477,7 @@ internal sealed partial class Town : G
         }
         for(int i=0;i<3;i++) Box(x,.42f,z+(i-1)*.12f,1.65f,.085f,.105f,0xbf8864);
         for(int i=0;i<2;i++) Box(x,.58f+i*.15f,z-.19f,1.65f,.12f,.075f,0xc78e6b);
-        Wall(x,z,1.64f,.44f,.50f);
+        Wall(x,z,1.64f,.44f,.50f,true);
     }
     void Lamp(float x,float z)
     {
@@ -443,7 +491,7 @@ internal sealed partial class Town : G
     }
     void Planter(float x,float z,float width)
     {
-        if(Stage(x,z,width/2+1,()=>Planter(x,z,width))){Wall(x,z,width,.44f,.35f);return;}
+        if(Stage(x,z,width/2+1,()=>Planter(x,z,width))){Wall(x,z,width,.44f,.35f,true);return;}
         Box(x,.01f,z,width,.28f,.43f,0xbd8069);
         Box(x,.26f,z,width+.08f,.075f,.48f,0xda9e7f);
         Box(x,.335f,z,width-.08f,.012f,.31f,0x7c6546);
@@ -452,11 +500,11 @@ internal sealed partial class Town : G
             Orb(x+i,.42f,z,.16f,.16f,.15f,0x75a67a,8,5);
             Orb(x+i,.55f,z+.02f,.09f,.06f,.08f,i>0?0xf2ab9a:0xf4d696,7,4);
         }
-        Wall(x,z,width,.44f,.35f);
+        Wall(x,z,width,.44f,.35f,true);
     }
     void Fence(float x,float z,float w)
     {
-        if(Stage(x,z,w/2+1.4f,()=>Fence(x,z,w))){Wall(x,z,w,.2f,.88f);return;}
+        if(Stage(x,z,w/2+1.4f,()=>Fence(x,z,w))){Wall(x,z,w,.2f,.88f,true);return;}
         Box(x,.38f,z,w,.09f,.09f,0xdcceb1);
         Box(x,.72f,z,w,.09f,.09f,0xdcceb1);
         int n=(int)(w/.36f);
@@ -466,13 +514,17 @@ internal sealed partial class Town : G
             Box(a,.025f,z+.032f,.14f,.95f,.15f,0xeee0bc);
             glPushMatrix();glTranslatef(a,.997f,z+.032f);glRotatef(45,0,1,0);Frustum(0,0,0,.103f,0,.14f,0xf4e6c2,4);glPopMatrix();
         }
-        Wall(x,z,w,.2f,.88f);
+        Wall(x,z,w,.2f,.88f,true);
     }
     void Car(float x,float z,float angle,int c)
     {
-        if(Stage(x,z,3.3f,()=>Car(x,z,angle,c))){Wall(x,z,angle==0?1.43f:2.7f,angle==0?2.7f:1.43f,1.10f);return;}
-        glPushMatrix();glTranslatef(x,0,z); glRotatef(angle,0,1,0);
-        Shadow(0,0,.82f,1.39f,.076f,1.04f);
+        const float scale=1.25f;
+        const float width=1.43f*scale,length=2.7f*scale;
+        Wall(x,z,angle==0?width:length,angle==0?length:width,1.10f*scale);
+        if(Stage(x,z,3.3f*scale,()=>Car(x,z,angle,c)))return;
+        glPushMatrix();glTranslatef(x,0,z);glRotatef(angle,0,1,0);
+        glScalef(scale,scale,scale);
+        Shadow(0,0,.82f,1.39f,.076f/scale,1.04f);
         for(int i=-1;i<=1;i+=2)for(int j=-1;j<=1;j+=2)
         {
             Orb(i*.62f,.26f,j*.78f,.17f,.24f,.23f,0x49505a,10,5);
@@ -490,7 +542,6 @@ internal sealed partial class Town : G
         }
         Box(0,.26f,1.33f,1.24f,.11f,.1f,0xe1d8c4);
         glPopMatrix();
-        Wall(x,z,angle==0?1.43f:2.7f,angle==0?2.7f:1.43f,1.10f);
     }
     void PortalFrame()
     {

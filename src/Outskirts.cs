@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 internal sealed partial class Town
@@ -136,7 +136,7 @@ internal sealed partial class Town
 
     void Pine(float x,float z,float s)
     {
-        if(Stage(x,z,11,()=>Pine(x,z,s)))return;
+        if(Stage(x,z,11,()=>Pine(x,z,s),.022f))return;
         // Match the town's light direction. Fade the crown all the way to the grass.
         glPushMatrix();
         glTranslatef(x,.076f,z);
@@ -184,6 +184,7 @@ internal sealed partial class Town
 
     void Pond(float x,float z)
     {
+        pond=new P(x,z);
         Disc(x,.050f,z,4.10f,3.20f,0xc7c59c,1,42);
         Disc(x,.056f,z,3.84f,2.93f,0x7fb1b4,1,42);
         Disc(x,.059f,z,3.17f,2.35f,0x8fc1bd,1,42);

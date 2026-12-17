@@ -87,32 +87,49 @@ internal sealed partial class Expedition
         glDisable(Blend);
     }
 
+    const int SceneFrames=420;
     int benchFrames;
-    double benchStart;
+    readonly double[] intervals=new double[SceneFrames-1];
+    double benchStart,previousSwap,hudCost,otherCost;
+    int updates;
     bool Benchmark(Size size,Point mouse)
     {
-        if(benchFrames==1||benchFrames==81)
+        int scene=(benchFrames-1)/SceneFrames,index=(benchFrames-1)%SceneFrames;
+        if(index==0)
         {
             Reset();
-            if(benchFrames==81)PrepareCombatPreview();
-
+            if(scene==2)camera=player=new P(0,-Town.Edge+6);
+            if(scene==3)
+            {
+                for(int i=0;i<40&&enemies.Count<EnemyLimit;i++){clock=nextWave;TickReinforcements();}
+                foreach(var enemy in enemies)enemy.AlertUntil=clock+20;
+                invuln=20;
+            }
+            updates=0;hudCost=otherCost=0;
         }
-        wind+=1f/60;
-        if(benchFrames<=80)Step(1f/60,new P(0,-.36f),false,false,true,false);
+        double begin=watch.Elapsed.TotalSeconds;
+        float dt=1f/FrameLimit;
+        wind+=dt;
+        if(scene==1&&index%29==0)PrepareCombatPreview();
+        Step(dt,scene==0?new P(0,-.36f):new P(),false,false,scene==0,false);
+        bool refresh=index%(FrameLimit/20)==0;
+        Draw(size,mouse,refresh);SwapBuffers(Dc);
+        double now=watch.Elapsed.TotalSeconds;
+        if(index==0)benchStart=now;
         else
         {
-            if(benchFrames%29==0)PrepareCombatPreview();
-            Step(1f/60,new P(),false,false,false,false);
+            intervals[index-1]=(now-previousSwap)*1000;
+            if(refresh){updates++;hudCost+=now-begin;}else otherCost+=now-begin;
         }
-        Draw(size,mouse,benchFrames%3==1);SwapBuffers(Dc);
-        if(benchFrames==1||benchFrames==81)benchStart=watch.Elapsed.TotalSeconds;
-        if(benchFrames==80||benchFrames==160)
+        previousSwap=now;
+        if(index==SceneFrames-1)
         {
-            File.AppendAllText(preview+".log",Environment.NewLine+(benchFrames==80?"Town":"Combat")+" FPS "+
-                (79/(watch.Elapsed.TotalSeconds-benchStart)).ToString("F1")+" monsters "+enemies.Count+
-                " music playing "+music.Playing+" "+music.Error);
+            Array.Sort(intervals);
+            File.AppendAllText(preview+".log",Environment.NewLine+(scene==0?"Town":scene==1?"Combat":scene==2?"Forest":"Swarm")+" FPS "+
+                (index/(now-benchStart)).ToString("F1")+" cap "+FrameLimit+" monsters "+enemies.Count+
+                " p99 ms "+intervals[(int)(index*.99)].ToString("F2")+" >16.67ms "+Array.FindAll(intervals,x=>x>16.67).Length+
+                " work ms (HUD/regular) "+(1000*hudCost/updates).ToString("F2")+"/"+(1000*otherCost/(index-updates)).ToString("F2"));
         }
-        return ++benchFrames>160;
+        return ++benchFrames>4*SceneFrames;
     }
 }
-

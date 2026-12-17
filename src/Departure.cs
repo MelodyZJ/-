@@ -272,8 +272,9 @@ internal sealed partial class Expedition
     {
         DrawSky();FlightCamera(size);
         glEnable(Depth);glEnable(0x0B60);
-        if(flight<4.7f)town.DrawMap(map,Town.Exit,60,60);
+        if(flight<4.7f)town.DrawMap(map,Town.Exit,60,60,wind);
         town.DrawCaches(wind);
+        if(flight<4.7f)town.DrawWeather(Town.Exit,60,60,wind,shotYaw,shotPitch);
         glDisable(0x0B60);
         if(flight<.86f)DrawPortal();
         glEnable(Blend);glDepthMask(0);

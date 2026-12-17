@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Drawing;
+using System.Collections.Generic;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.IO;
@@ -36,6 +37,7 @@ internal class G
     [DllImport(GL)] internal static extern void glLoadIdentity();
     [DllImport(GL)] internal static extern void glOrtho(double l,double r,double b,double t,double n,double f);
     [DllImport(GL)] internal static extern void glTranslatef(float x,float y,float z);
+    [DllImport(GL)] internal static extern void glMultMatrixf(float[] values);
     [DllImport(GL)] internal static extern void glRotatef(float angle,float x,float y,float z);
     [DllImport(GL)] internal static extern void glScalef(float x,float y,float z);
     [DllImport(GL)] internal static extern void glPushMatrix();
@@ -60,6 +62,9 @@ internal class G
     internal const uint Depth=0x0B71, Blend=0x0BE2, Texture=0x0DE1, Quads=7, Triangles=4, Fan=6;
     internal static IntPtr Dc;
     static IntPtr context;
+    [DllImport(GL)] internal static extern void glFinish();
+    [DllImport(GL)] static extern IntPtr glGetString(uint field);
+    internal static string Renderer {get{return Marshal.PtrToStringAnsi(glGetString(0x1F01))??"Unknown";}}
     // Resolve a 2x scene into the window. Legacy OpenGL drivers use native rendering.
     [DllImport(GL,ExactSpelling=true,CharSet=CharSet.Ansi)] static extern IntPtr wglGetProcAddress(string name);
     delegate void Generate(int count,out uint id);
@@ -95,11 +100,12 @@ internal class G
         attach(Framebuffer,0x8D00,Texture,depthBuffer,0);
         bindFrame(Framebuffer,0);
     }
+    internal static bool NativeResolution;
     static bool resolving;
     internal static Size BeginScene(Size window)
     {
         resolving=false;
-        if(frame==0||(long)window.Width*window.Height>2400000)return window;
+        if(NativeResolution||frame==0||(long)window.Width*window.Height>2400000)return window;
         Size target=new Size(window.Width*2,window.Height*2);
         bindFrame(Framebuffer,frame);
         if(target!=allocated)
@@ -143,6 +149,7 @@ internal class G
     }
     internal static void Close(IntPtr window)
     {
+        orbMeshes.Clear();cacheOrbs=false;
         if(context!=IntPtr.Zero) { wglMakeCurrent(IntPtr.Zero,IntPtr.Zero); wglDeleteContext(context); }
         if(Dc!=IntPtr.Zero) ReleaseDC(window,Dc);
     }
@@ -151,12 +158,18 @@ internal class G
         glMatrixMode(0x1701); glLoadIdentity(); glOrtho(-x,x,-y,y,near,far);
         glMatrixMode(0x1700); glLoadIdentity();
     }
-    internal static void Upload(Bitmap bitmap, bool allocate)
+    internal static void Upload(Bitmap bitmap, bool allocate,int band)
     {
         var bits=bitmap.LockBits(new Rectangle(0,0,bitmap.Width,bitmap.Height),ImageLockMode.ReadOnly,PixelFormatAlias);
         try
         {
             if(allocate) glTexImage2D(Texture,0,4,bitmap.Width,bitmap.Height,0,0x80E1,0x1401,bits.Scan0);
+            else if(band>0&&band*2<bitmap.Height&&bits.Stride==bitmap.Width*4)
+            {
+                int bottom=bitmap.Height-band;
+                glTexSubImage2D(Texture,0,0,0,bitmap.Width,band,0x80E1,0x1401,bits.Scan0);
+                glTexSubImage2D(Texture,0,0,bottom,bitmap.Width,band,0x80E1,0x1401,IntPtr.Add(bits.Scan0,bottom*bits.Stride));
+            }
             else glTexSubImage2D(Texture,0,0,0,bitmap.Width,bitmap.Height,0x80E1,0x1401,bits.Scan0);
         }
         finally { bitmap.UnlockBits(bits); }
@@ -321,7 +334,36 @@ internal class G
         }
         glEnd(); if(r2>0) Disc(x+shift,y+h,z,r2,r2,c,1,steps);
     }
+    static readonly Dictionary<long,uint> orbMeshes=new Dictionary<long,uint>();
+    internal static bool cacheOrbs;
     internal static void Orb(float x,float y,float z,float rx,float ry,float rz,int c,int slices=12,int stacks=7)
+    {
+        // Static scenery already has its own display lists. Only cache dynamic meshes.
+        if(cacheOrbs)
+        {
+            long key=((long)c<<16)|(uint)(slices<<8|stacks);
+            uint mesh;
+            if(!orbMeshes.TryGetValue(key,out mesh)&&orbMeshes.Count<512)
+            {
+                mesh=glGenLists(1);
+                if(mesh!=0)
+                {
+                    glNewList(mesh,0x1300);
+                    DrawOrb(0,0,0,1,1,1,c,slices,stacks);
+                    glEndList();
+                    orbMeshes.Add(key,mesh);
+                }
+            }
+            if(mesh!=0)
+            {
+                glPushMatrix();glTranslatef(x,y,z);glScalef(rx,ry,rz);
+                glCallList(mesh);glPopMatrix();
+                return;
+            }
+        }
+        DrawOrb(x,y,z,rx,ry,rz,c,slices,stacks);
+    }
+    static void DrawOrb(float x,float y,float z,float rx,float ry,float rz,int c,int slices,int stacks)
     {
         glBegin(Quads);
         for(int j=0;j<stacks;j++)

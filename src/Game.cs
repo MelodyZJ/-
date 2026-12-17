@@ -79,6 +79,7 @@ internal sealed class GameWindow : Form
             }
             game.Initialize(Handle,ClientSize);
             timeBeginPeriod(1);
+            deadline=pacer.Elapsed.TotalSeconds;
             Application.Idle+=OnIdle;
         };
         MouseLeave+=delegate{HidePointer(false);};
@@ -124,7 +125,9 @@ internal sealed class GameWindow : Form
                     else System.Threading.Thread.SpinWait(120);
                     continue;
                 }
-                deadline=Math.Max(deadline+1.0/60,now+.001);
+                double interval=1.0/game.FrameLimit;
+                if(now-deadline>interval)deadline=now;
+                deadline+=interval;
                 if(firstFrame)
                 {
                     firstFrame=false;
@@ -244,6 +247,8 @@ internal sealed partial class Expedition : G
     bool rollBuffered;
     int hp, shards;
     const float RollDuration=.36f,RollDistance=2.4f,RollCooldown=.83f;
+    float vaultHeight,vaultTravel;
+    P vaultStart;
     float mana, dash, dashCooldown, invuln, clock, gait, wind, extraction, elapsed, healthFlash;
     float last, nextHud;
     double nextPadProbe;
@@ -262,7 +267,7 @@ internal sealed partial class Expedition : G
         player=camera=Town.Start;aim=new P(0,1);dashDirection=aim;
         rollBuffered=false;departing=false;flight=0;uploaded=false;
         warden=null;gateCleared=false;repel=0;hp=5;shards=0;mana=100;ResetMagic();
-        dash=dashCooldown=invuln=clock=gait=wind=extraction=elapsed=healthFlash=0;
+        vaultHeight=dash=dashCooldown=invuln=clock=gait=wind=extraction=elapsed=healthFlash=0;
         pause=won=dead=false;
         moving=sprinting=false;
         notice="";noticeUntil=0;
@@ -273,17 +278,78 @@ internal sealed partial class Expedition : G
         ScatterStars();
         impacts.Clear();shake=0;
     }
+    internal int FrameLimit {get;private set;}
+    double probeMs;
+    int sampleFrames;
+    double sampleStart;
+    Size sampledSize;
+
+    static int SelectLimit(string renderer,double milliseconds)
+    {
+        return renderer=="GDI Generic"||milliseconds>1000.0/120?60:120;
+    }
+
+    // Measure the actual OpenGL device, driver and CPU together, including HUD uploads.
+    double MeasureFrameTime(Size size)
+    {
+        Point mouse=new Point(size.Width/2,size.Height/2);
+        for(int i=0;i<4;i++)Draw(size,mouse,i==0);
+        glFinish();
+        var timer=Stopwatch.StartNew();
+        int frames=0;
+        do
+        {
+            Draw(size,mouse,frames%6==0);
+            frames++;
+            if(frames%18==0)glFinish();
+        }while(frames<54&&timer.ElapsedMilliseconds<400);
+        glFinish();
+        return timer.Elapsed.TotalMilliseconds/frames;
+    }
+
+    void MeasurePerformance(Size size)
+    {
+        NativeResolution=false;
+        probeMs=MeasureFrameTime(size);
+        FrameLimit=SelectLimit(Renderer,probeMs);
+        if(FrameLimit==60&&sceneSize!=size)
+        {
+            NativeResolution=true;
+            double nativeMs=MeasureFrameTime(size);
+            FrameLimit=SelectLimit(Renderer,nativeMs);
+            if(FrameLimit==120||probeMs>1000.0/60)probeMs=nativeMs;
+            else NativeResolution=false;
+        }
+        sampledSize=size;
+        sampleFrames=0;
+    }
+
+    void MonitorPerformance(double now,bool active)
+    {
+        if(!active||pause||dead||won||(FrameLimit==60&&sceneSize==sampledSize)){sampleFrames=0;return;}
+        if(sampleFrames==0)sampleStart=now;
+        sampleFrames++;
+        if(now-sampleStart<3)return;
+        if((sampleFrames-1)/(now-sampleStart)<FrameLimit*.90)
+        {
+            if(sceneSize!=sampledSize)NativeResolution=true;
+            else FrameLimit=60;
+        }
+        sampleFrames=0;
+    }
+
     internal void Initialize(IntPtr window,Size size)
     {
         if(size.Height>0)viewWidth=HalfView*size.Width/size.Height;
         G.Open(window);
-        town=new Town();map=town.Build();InitNav();Reset();
+        town=new Town();map=town.Build();cacheOrbs=true;InitNav();Reset();
         music=new BackgroundMusic(preview==null?340:0);
         sounds=new Sounds();
         if(music.Error!=null)Say("音乐无法播放");
         glGenTextures(1,out ui);glBindTexture(Texture,ui);
         glTexParameteri(Texture,0x2801,0x2601);glTexParameteri(Texture,0x2800,0x2601);
         glTexParameteri(Texture,0x2802,0x812F);glTexParameteri(Texture,0x2803,0x812F);
+        MeasurePerformance(size);
         watch.Start();
     }
     internal void Shutdown(IntPtr window)
@@ -305,6 +371,11 @@ internal sealed partial class Expedition : G
     {
         if(size.Width<1||size.Height<1)return false;
         viewWidth=HalfView*size.Width/size.Height;
+        if(size!=sampledSize)
+        {
+            sampledSize=size;
+            sampleFrames=0;
+        }
         float time=(float)watch.Elapsed.TotalSeconds, dt=Math.Min(.046f,Math.Max(.001f,time-last));last=time;
         if(preview!=null)
         {
@@ -314,6 +385,15 @@ internal sealed partial class Expedition : G
             aim=(MouseWorld(size,mouse,.85f)-player).Unit;
             Draw(size,mouse,true);
             Screenshot(size.Width,size.Height,preview);
+            camera=player=new P(-5.6f,7.15f);
+            for(int frame=0;frame<3;frame++)
+            {
+                wind=.42f+frame*.61f;
+                Draw(size,mouse,true);
+                Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",
+                    Path.GetFileNameWithoutExtension(preview)+"-plaza-"+frame+".png"));
+            }
+            wind=1.1f;
             camera=player=new P(0,-35);
             Draw(size,mouse,true);
             Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-orchard.png"));
@@ -344,10 +424,11 @@ internal sealed partial class Expedition : G
             Draw(size,mouse,true);
             Screenshot(size.Width,size.Height,Path.Combine(Path.GetDirectoryName(preview)??"",Path.GetFileNameWithoutExtension(preview)+"-combat.png"));
             if(glGetError()!=0)throw new InvalidOperationException("OpenGL draw error");
-            File.WriteAllText(preview+".log","PASS: centered window startup and F11 restore, "+size.Width+"x"+size.Height+", scene "+sceneSize.Width+"x"+sceneSize.Height+", OpenGL scenes, movement, collision, stick mapping, roll distance, offscreen waves, warden battle, stopped waves, interrupted charge, ascent and disappearance, coin drops and pickup, free attacks and mobility, casting pose, single-target fireball arc, area storm, three-second freeze, expanded map, scattered stars and coin chests, extraction.");
+            File.WriteAllText(preview+".log",Renderer+" / "+Environment.ProcessorCount+" logical CPUs / "+probeMs.ToString("F2")+" ms per frame / cap "+FrameLimit+Environment.NewLine+"PASS: vaults and frame limits, centered window startup and F11 restore, "+size.Width+"x"+size.Height+", scene "+sceneSize.Width+"x"+sceneSize.Height+", OpenGL scenes, movement, collision, stick mapping, roll distance, offscreen waves, warden battle, stopped waves, interrupted charge, ascent and disappearance, coin drops and pickup, free attacks and mobility, casting pose, single-target fireball arc, area storm, three-second freeze, expanded map, scattered stars and coin chests, extraction.");
             benchFrames=1;return false;
         }
         
+        MonitorPerformance(time,active);
         Pad.State pad=new Pad.State();
         if(active&&(padConnected||time>=nextPadProbe))
         {
@@ -427,7 +508,13 @@ internal sealed partial class Expedition : G
             rollBuffered=false;
             casting=Spell.None;
             dash=RollDuration;dashCooldown=RollCooldown;invuln=Math.Max(RollDuration,invuln);
-            dashDirection=bufferedDirection;Play(Sounds.Dash);
+            dashDirection=bufferedDirection;
+            vaultStart=player;
+            vaultTravel=RollDistance;
+            // A narrow gap between a fence and a second obstacle can still be a safe landing.
+            while(vaultTravel>1&&town.Blocks(player+dashDirection*vaultTravel,.32f))vaultTravel-=.04f;
+            vaultHeight=town.VaultHeight(player,dashDirection*vaultTravel,.31f);
+            Play(Sounds.Dash);
             Burst(player,.2f,0xb0ffdf,12);
         }
         moving=move.Length>.05f||dash>0;
@@ -443,14 +530,19 @@ internal sealed partial class Expedition : G
             // Integrate a linearly decreasing speed without changing total travel.
             float portion=Math.Min(dt,dash)/RollDuration;
             float travel=RollDistance*portion*(.55f+.9f*(dash/RollDuration-portion*.5f));
-            Move(ref player,dashDirection*travel,.31f);
             dash=Math.Max(0,dash-dt);
+            if(vaultHeight>0)
+            {
+                float progress=1-dash/RollDuration;
+                player=vaultStart+dashDirection*(vaultTravel*progress);
+            }
+            else Move(ref player,dashDirection*travel,.31f);
         }
         else Move(ref player,move*(dt*(sprinting?6.5f:4.2f)),.31f);
         if(moving)gait+=dt*(sprinting?14:10);
         TickCasting(dt,cast,skill,target);
         TickSpells(dt);
-        if(interact)
+        if(interact&&!(dash>0&&vaultHeight>0))
         {
             if((player-Town.Exit).Length<1.7f)
             {
@@ -530,6 +622,28 @@ internal sealed partial class Expedition : G
             sparks.Add(new Spark{At=at,Velocity=new P(Cos(a)*s,Sin(a)*s),Life=life,Max=life,Height=h,Up=1+(float)random.NextDouble()*2.3f,Color=c});
         }
     }
+    void VerifyVaults()
+    {
+        P north=new P(0,-1);
+        foreach(int fps in new[]{60,120})
+        {
+            Reset();enemies.Clear();
+            player=new P(6,-29);
+            for(int i=0;i<fps/2;i++)Step(1f/fps,north,false,false,false,false);
+            if(player.Z< -29.80f)throw new Exception("Walking crossed fence");
+            player=new P(6,-29);dashCooldown=0;aim=north;
+            for(int i=0;i<fps/2;i++)Step(1f/fps,new P(),false,i==0,false,false);
+            if(Math.Abs(player.Z+31.4f)>.001f||town.Blocks(player,.31f))throw new Exception("Fence vault landing");
+        }
+        if(town.VaultHeight(new P(6,5.1f),new P(0,RollDistance),.31f)>0)
+            throw new Exception("Vault landed inside garden bed");
+        player=new P(6,5.1f);aim=new P(0,1);dashCooldown=0;
+        for(int i=0;i<25;i++)Step(1f/60,new P(),false,i==0,false,false);
+        if(player.Z<=6.5f||town.Blocks(player,.31f))throw new Exception("Garden fence safe landing");
+        if(town.VaultHeight(new P(-10.8f,4.6f),new P(0,RollDistance),.31f)<=0)
+            throw new Exception("Bench vault");
+        Reset();
+    }
     void Verify()
     {
         if(Pad.Stick(300,300).Length!=0||Pad.Stick(32767,0).X<.99f||Pad.Stick(0,32767).Z>-.99f)
@@ -565,6 +679,9 @@ internal sealed partial class Expedition : G
         if(!sprinting||mana!=0)throw new InvalidOperationException("Free sprint check failed");
         VerifySpells();
         VerifyMonsters();
+        VerifyVaults();
+        if(SelectLimit("GPU",6)!=120||SelectLimit("GPU",11)!=60||SelectLimit("GDI Generic",4)!=60)
+            throw new Exception("Automatic frame limit selection");
         VerifyWaves();
         VerifyCoins();
         Reset();
@@ -630,7 +747,8 @@ internal sealed partial class Expedition : G
         glRotatef(Pitch,1,0,0);glRotatef(Yaw,0,1,0);
         glTranslatef(-camera.X+shake*Sin(clock*113),-.35f,-camera.Z+shake*Cos(clock*157));
         float extent=HalfView*size.Width/size.Height;
-        town.DrawMap(map,camera,C*extent+S*HalfView/SP,S*extent+C*HalfView/SP);
+        float visibleX=C*extent+S*HalfView/SP,visibleZ=S*extent+C*HalfView/SP;
+        town.DrawMap(map,camera,visibleX,visibleZ,wind);
         town.DrawCaches(wind);
         foreach(var enemy in enemies)if(enemy.Hp>0&&BehindGate(enemy))DrawEnemy(enemy);
         DrawPortal();
@@ -656,6 +774,7 @@ internal sealed partial class Expedition : G
             float r=.03f+.053f*spark.Life/spark.Max;
             Orb(spark.At.X,spark.Height,spark.At.Z,r,r,r,spark.Color,6,4);
         }
+        town.DrawWeather(camera,visibleX,visibleZ,wind,Yaw,Pitch);
         DrawAmbient();
         DrawSunlight(size);
         if(Aiming)DrawAim(size,mouse);
@@ -734,7 +853,8 @@ internal sealed partial class Expedition : G
         {
             float progress=1-dash/RollDuration;
             float tuck=Sin(progress*Tau*.5f);
-            glTranslatef(0,1.02f+.13f*tuck,0);
+            float lift=vaultHeight>0?(vaultHeight+.21f)*Math.Min(1,tuck*2.3f):0;
+            glTranslatef(0,1.02f+.13f*tuck+lift,0);
             glRotatef(360*progress,1,0,0);
             glScalef(1,1-.24f*tuck,1);
             glTranslatef(0,-1.02f,0);
@@ -894,6 +1014,7 @@ internal sealed partial class Expedition : G
             Orb(x,1.15f+.62f*Sin(wind*.91f+i),z,.030f,.023f,.039f,i%3==0?0xf3bbad:0xffe3a7,6,4);
         }
     }
+    bool fullOverlay;
     void DrawHud(Size size,bool update)
     {
         int bitmapW=Math.Min(size.Width,1920),bitmapH=Math.Max(1,(int)((double)bitmapW*size.Height/size.Width));
@@ -911,9 +1032,13 @@ internal sealed partial class Expedition : G
                 g.Clear(System.Drawing.Color.Transparent);
                 float scale=Math.Min(bitmapW/1024f,bitmapH/760f);
                 g.ScaleTransform(scale,scale);
-                hud.Paint(g,bitmapW/scale,bitmapH/scale,this);
+                hud.Paint(g,bitmapW/scale,bitmapH/scale,this,scale);
             }
-            Upload(overlay,!uploaded);uploaded=true;
+            // Only modal screens, damage borders and the exit pointer can touch the middle.
+            bool full=departing||pause||dead||won||healthFlash>0||shards>=3;
+            int band=(int)Math.Ceiling(244*Math.Min(bitmapW/1024f,bitmapH/760f));
+            Upload(overlay,!uploaded,full||fullOverlay?0:band);
+            fullOverlay=full;uploaded=true;
         }
         glDisable(Depth); glEnable(Blend);glEnable(Texture);
         Projection(1,1,-1,1);
@@ -933,8 +1058,9 @@ internal sealed partial class Expedition : G
         
         readonly Font mono=new Font("Consolas",13,FontStyle.Bold,GraphicsUnit.Pixel);
         readonly StringFormat middle=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center};
-        internal void Paint(Graphics gfx,float w,float h,Expedition e)
+        internal void Paint(Graphics gfx,float w,float h,Expedition e,float resolution)
         {
+            if(pixelScale!=resolution){ClearLabels();pixelScale=resolution;}
             gfx.SmoothingMode=SmoothingMode.AntiAlias;
             gfx.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             if(e.departing){if(e.won||e.pause)Modal(gfx,w,h,e);return;}
@@ -1189,31 +1315,66 @@ internal sealed partial class Expedition : G
                 g.FillPath(b,p);
             }
         }
-        static void Text(Graphics g,string s,Font f,int c,float x,float y)
-        {Outlined(g,s,f,c,new RectangleF(x,y,500,64),StringFormat.GenericTypographic);}
+        void Text(Graphics g,string s,Font f,int c,float x,float y)
+        {Outlined(g,s,f,c,new RectangleF(x,y,500,64),leftAligned);}
         void Center(Graphics g,string s,Font f,int c,float x,float y,float w,float h)
         {Outlined(g,s,f,c,new RectangleF(x-w/2,y-h/2,w,h),middle);}
-        static void Outlined(Graphics g,string s,Font f,int c,RectangleF rect,StringFormat format)
+        readonly StringFormat leftAligned=StringFormat.GenericTypographic;
+        float pixelScale;
+        sealed class Caption
+        {
+            internal Bitmap Image;
+            internal int X,Y;
+        }
+        readonly Dictionary<Tuple<string,Font,int,SizeF,bool>,Caption> captions=new Dictionary<Tuple<string,Font,int,SizeF,bool>,Caption>();
+        readonly Queue<Tuple<string,Font,int,SizeF,bool>> order=new Queue<Tuple<string,Font,int,SizeF,bool>>();
+        void ClearLabels()
+        {
+            foreach(var item in captions.Values)item.Image.Dispose();
+            captions.Clear();order.Clear();
+        }
+        void Outlined(Graphics g,string s,Font f,int c,RectangleF rect,StringFormat format)
         {
             if(String.IsNullOrEmpty(s))return;
-            using(var outline=new GraphicsPath())
-            using(var edge=new Pen(DrawingColor(0x192732,226),f.Size>=20?4:2.8f))
-            using(var fill=new SolidBrush(DrawingColor(c)))
+            var key=Tuple.Create(s,f,c,rect.Size,format==middle);
+            Caption item;
+            if(!captions.TryGetValue(key,out item))
             {
-                edge.LineJoin=LineJoin.Round;
-                outline.AddString(s,f.FontFamily,(int)f.Style,f.Size,rect,format);
-                var saved=g.Save();
-                g.TranslateTransform(0,1.5f);
+                using(var outline=new GraphicsPath())
+                using(var edge=new Pen(DrawingColor(0x192732,226),f.Size>=20?4:2.8f))
+                using(var fill=new SolidBrush(DrawingColor(c)))
                 using(var shadow=new Pen(DrawingColor(0x10131e,95),edge.Width+1))
                 {
-                    shadow.LineJoin=LineJoin.Round;
-                    g.DrawPath(shadow,outline);
+                    edge.LineJoin=shadow.LineJoin=LineJoin.Round;
+                    outline.AddString(s,f.FontFamily,(int)f.Style,f.Size,new RectangleF(PointF.Empty,rect.Size),format);
+                    RectangleF bounds=outline.GetBounds();
+                    bounds.Inflate(5,6);
+                    item=new Caption{X=(int)Math.Floor(bounds.X*pixelScale),Y=(int)Math.Floor(bounds.Y*pixelScale)};
+                    item.Image=new Bitmap((int)Math.Ceiling(bounds.Width*pixelScale)+1,(int)Math.Ceiling(bounds.Height*pixelScale)+1,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                    using(var canvas=Graphics.FromImage(item.Image))
+                    {
+                        canvas.SmoothingMode=SmoothingMode.AntiAlias;
+                        canvas.TranslateTransform(-item.X,-item.Y);
+                        canvas.ScaleTransform(pixelScale,pixelScale);
+                        canvas.TranslateTransform(0,1.5f);
+                        canvas.DrawPath(shadow,outline);
+                        canvas.TranslateTransform(0,-1.5f);
+                        canvas.DrawPath(edge,outline);canvas.FillPath(fill,outline);
+                    }
                 }
-                g.Restore(saved);
-                g.DrawPath(edge,outline);g.FillPath(fill,outline);
+                if(order.Count>=128)
+                {
+                    var old=order.Dequeue();
+                    captions[old].Image.Dispose();captions.Remove(old);
+                }
+                captions.Add(key,item);order.Enqueue(key);
             }
+            var saved=g.Save();
+            g.ResetTransform();
+            g.DrawImageUnscaled(item.Image,(int)Math.Round(rect.X*pixelScale)+item.X,(int)Math.Round(rect.Y*pixelScale)+item.Y);
+            g.Restore(saved);
         }
-        public void Dispose(){small.Dispose();body.Dispose();label.Dispose();title.Dispose();mono.Dispose();middle.Dispose();}
+        public void Dispose(){ClearLabels();leftAligned.Dispose();small.Dispose();body.Dispose();label.Dispose();title.Dispose();mono.Dispose();middle.Dispose();}
     }
 }
 
